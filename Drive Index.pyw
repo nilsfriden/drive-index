@@ -4,6 +4,8 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.5.1  Messages in the app's own dark style, listing unreadable folders
+         directly. Empty folders on Mac drives no longer count as unreadable.
   0.5.0  Built as an exe in dist. Version shown in the window. Catalog moved to
          %LOCALAPPDATA%\DriveIndex.
   0.4.0  Export and import of the catalog.
@@ -25,7 +27,7 @@ from tkinter import filedialog, messagebox, ttk
 import catalog
 import theme
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -184,6 +186,9 @@ class App:
         other = self.result_frame if frame is self.browse_frame else self.browse_frame
         other.pack_forget()
         frame.pack(fill="both", expand=True)
+
+    def message(self, text, details="", title="Drive Index", buttons=("OK",)):
+        return theme.dialog(self.root, self.px, title, text, buttons, details)
 
     def set_hint(self, text=""):
         """Explain an otherwise empty right-hand side."""
@@ -373,16 +378,18 @@ class App:
         return lambda label: self.events.put(lambda: self.status.set(f"{verb} {label}..."))
 
     def show_errors(self, drive):
-        rows = self.db.execute("SELECT path, message FROM scan_errors WHERE drive_id=? LIMIT 25",
-                               (drive["id"],)).fetchall()
-        more = drive["errors"] - len(rows)
-        messagebox.showinfo("Unreadable folders", "\n".join(f"{p}: {m}" for p, m in rows)
-                            + (f"\n... and {more} more" if more else ""))
+        self.message(f"These folders on {drive['label']} could not be read:",
+                     self.error_list(self.db, drive["id"]), title="Unreadable folders")
+
+    @staticmethod
+    def error_list(db, drive_id):
+        return "\n".join(f"{path}: {message}" for path, message in db.execute(
+            "SELECT path, message FROM scan_errors WHERE drive_id=? LIMIT 500", (drive_id,)))
 
     def forget(self, drive):
-        if messagebox.askyesno("Remove from catalog", f"Remove {drive['label']} from the catalog?"
-                               "\n\nThe drive itself is not touched, but you need to plug it in "
-                               "again to index it."):
+        if self.message(f"Remove {drive['label']} from the catalog?\n\nThe drive itself is not "
+                        "touched, but you need to plug it in again to index it.",
+                        title="Remove from catalog", buttons=("Remove", "Cancel")) == "Remove":
             self.run_job(lambda db: catalog.forget(db, drive["id"]),
                          f"Removing {drive['label']}...")
 
@@ -391,7 +398,7 @@ class App:
             return
         chosen = [self.volumes[i] for i in self.drive_list.selection() if i in self.volumes]
         if not chosen:
-            messagebox.showinfo("Drive Index", "Select a connected drive first.")
+            self.message("Select a connected drive first.")
             return
 
         def job(db):
@@ -411,8 +418,11 @@ class App:
                     errors = catalog.scan(db, now, progress, self.cancel.is_set)
                     done.append(now.label)
                     if errors:
-                        problems.append(f"{now.label}: indexed, but {errors} folders could not "
-                                        "be read (right-click the drive to list them)")
+                        drive_id = db.execute("SELECT id FROM drives WHERE ident=?",
+                                              (now.ident,)).fetchone()[0]
+                        problems.append(f"{now.label}: indexed, but {errors} "
+                                        f"folder{'s' * (errors != 1)} could not be read.\n"
+                                        + self.error_list(db, drive_id))
                 except catalog.ScanCancelled:
                     problems.append(f"{now.label}: stopped, nothing changed in the catalog")
                     break
@@ -460,7 +470,11 @@ class App:
         if summary:
             self.status.set(summary)
         if problems:
-            messagebox.showwarning("Drive Index", "\n\n".join(problems))
+            # The first line of each problem is the message; the rest is detail.
+            parts = [problem.partition("\n") for problem in problems]
+            text = "\n\n".join(head for head, _, _ in parts)
+            details = "\n".join(rest for _, _, rest in parts if rest)
+            self.root.after_idle(lambda: self.message(text, details))
 
     # ------------------------------------------------------------ browsing
 
@@ -549,8 +563,8 @@ class App:
         if os.path.isdir(folder):
             os.startfile(folder)
         else:
-            messagebox.showinfo("Drive Index", "That folder is no longer on the drive. "
-                                "Index the drive again to update the catalog.")
+            self.message("That folder is no longer on the drive. Index the drive again to "
+                         "update the catalog.")
 
     # ------------------------------------------------------------ search
 
@@ -620,9 +634,9 @@ class App:
             self.results.selection_set(rows[0])
 
     def close(self):
-        if self.scanning and not messagebox.askyesno(
-                "Drive Index", "Still working. Stop and close? A drive that is half indexed "
-                "keeps its previous index."):
+        if self.scanning and self.message(
+                "Still working. Stop and close?\n\nA drive that is half indexed keeps its "
+                "previous index.", buttons=("Stop and close", "Keep working")) != "Stop and close":
             return
         self.cancel.set()
         self.root.destroy()

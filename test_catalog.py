@@ -115,6 +115,18 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(catalog.drives(self.db)[0]["errors"], 1)
         self.assertEqual(self.names("bjorn"), ["Björn intervju.wav"])
 
+    def test_empty_folder_reported_as_not_found(self):
+        real = catalog._list_dir
+
+        def hfs_driver(path):
+            if path.endswith("Masters"):
+                raise FileNotFoundError(2, "The system cannot find the file specified", path, 2)
+            return real(path)
+        catalog._list_dir = hfs_driver
+        self.addCleanup(setattr, catalog, "_list_dir", real)
+        self.assertEqual(self.scan(), 0)
+        self.assertEqual(self.names("masters"), ["Masters"])
+
     def other(self):
         db = catalog.connect(os.path.join(self.tmp.name, "other.db"))
         self.addCleanup(db.close)

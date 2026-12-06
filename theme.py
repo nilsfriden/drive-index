@@ -137,3 +137,60 @@ def apply(root, px):
     st.configure("Treeview.Heading", foreground=DIM, font=FONT_SMALL, bordercolor=BG,
                  padding=(px(3), px(5)))
     st.map("Treeview.Heading", background=[("active", HOVER)], foreground=[("active", TEXT)])
+
+
+def dialog(root, px, title, text, buttons=("OK",), details=""):
+    """Modal message in the app's style. Returns the clicked button's text.
+
+    The first button is the default (Enter). Escape or closing returns None.
+    """
+    answer = []
+    window = tk.Toplevel(root, bg=BG)
+    window.withdraw()
+    window.title(title)
+    window.transient(root)
+    window.resizable(False, False)
+    body = ttk.Frame(window, padding=px(18))
+    body.pack(fill="both", expand=True)
+    ttk.Label(body, text=text, wraplength=px(560), justify="left").pack(anchor="w")
+
+    if details:
+        box = tk.Frame(body, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
+        box.pack(fill="both", pady=(px(12), 0))
+        lines = details.count("\n") + 1
+        listing = tk.Text(box, width=84, height=min(max(lines * 2, 3), 14), wrap="char",
+                          bg=PANEL, fg=DIM, font=FONT_SMALL, relief="flat", borderwidth=0,
+                          highlightthickness=0, padx=px(10), pady=px(8), spacing3=px(4),
+                          selectbackground=ACCENT, selectforeground=ON_ACCENT)
+        bar = ttk.Scrollbar(box, command=listing.yview)
+        listing.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        listing.pack(side="left", fill="both", expand=True)
+        listing.insert("1.0", details)
+        listing.configure(state="disabled")
+
+    def choose(name):
+        answer.append(name)
+        window.destroy()
+
+    row = ttk.Frame(body)
+    row.pack(fill="x", pady=(px(18), 0))
+    made = [ttk.Button(row, text=name, command=lambda n=name: choose(n),
+                       style="TButton" if i else "Accent.TButton")
+            for i, name in enumerate(buttons)]
+    for button in reversed(made):
+        button.pack(side="right", padx=(px(8), 0))
+        button.bind("<Return>", lambda e: e.widget.invoke())
+    window.bind("<Escape>", lambda e: window.destroy())
+
+    window.update_idletasks()
+    x = root.winfo_rootx() + (root.winfo_width() - window.winfo_reqwidth()) // 2
+    y = root.winfo_rooty() + (root.winfo_height() - window.winfo_reqheight()) // 3
+    window.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    dark_titlebar(window)
+    window.deiconify()
+    window.wait_visibility()
+    window.grab_set()
+    made[0].focus_set()
+    root.wait_window(window)
+    return answer[0] if answer else None

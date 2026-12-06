@@ -253,6 +253,9 @@ def scan(db, volume, progress=lambda files, folders, path: None,
             try:
                 dirs, files = _list_dir(path)
             except OSError as error:
+                # Some drivers (seen on HFS+) answer "file not found" for an empty folder.
+                if getattr(error, "winerror", None) == 2 and os.path.isdir(path):
+                    continue
                 if not still_there():
                     raise DriveLost(f"{volume.label} stopped responding") from error
                 if folder_id == first_id:
