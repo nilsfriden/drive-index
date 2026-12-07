@@ -4,6 +4,7 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.6.0  Eject USB drives, by hand or automatically after indexing.
   0.5.1  Messages in the app's own dark style, listing unreadable folders
          directly. Empty folders on Mac drives no longer count as unreadable.
   0.5.0  Built as an exe in dist. Version shown in the window. Catalog moved to
@@ -25,9 +26,10 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import catalog
+import eject
 import theme
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -66,6 +68,7 @@ class App:
         self.searches = queue.Queue()
         self.search_number = 0
         self.volumes = {}        # ident -> Volume, connected now
+        self.usb = {}            # root -> (device, [roots on the same device])
         self.drives = {}         # ident -> dict, in the catalog
         self.mask = None
         self.scanning = False
@@ -124,10 +127,17 @@ class App:
 
         left = ttk.Frame(panes)
         panes.add(left)
+        self.eject_when_done = tk.BooleanVar()
+        self.auto_eject = False  # same value, readable from the worker thread
+        ttk.Checkbutton(left, text="Eject when done", variable=self.eject_when_done,
+                        command=self.set_auto_eject).pack(side="bottom", anchor="w",
+                                                          pady=(self.px(8), 0))
         buttons = ttk.Frame(left)
         buttons.pack(side="bottom", fill="x", pady=(self.px(8), 0))
         self.scan_button = ttk.Button(buttons, style="Accent.TButton", command=self.start_scan)
         self.scan_button.pack(side="left", fill="x", expand=True)
+        self.eject_button = ttk.Button(buttons, text="Eject", command=self.eject_selected)
+        self.eject_button.pack(side="right", padx=(self.px(6), 0))
         self.stop_button = ttk.Button(buttons, text="Stop", command=self.cancel.set)
         self.drive_list = self.make_tree(left, "Drive", 215, (
             ("state", "Letter", 60), ("indexed", "Indexed", 95)), selectmode="extended",
@@ -226,12 +236,13 @@ class App:
 
             def work():
                 volumes = {v.ident: v for v in catalog.list_volumes()}
-                self.events.put(lambda: self.set_volumes(volumes))
+                usb = eject.usb_devices()
+                self.events.put(lambda: self.set_volumes(volumes, usb))
             threading.Thread(target=work, daemon=True).start()
         self.root.after(2000, self.watch_drives)
 
-    def set_volumes(self, volumes):
-        self.volumes = volumes
+    def set_volumes(self, volumes, usb):
+        self.volumes, self.usb = volumes, usb
         self.reload_drives()
 
     # ------------------------------------------------------------ drives
@@ -270,6 +281,70 @@ class App:
         new = any(i not in self.drives for i in chosen)
         self.scan_button.configure(
             text=text, style="Accent.TButton" if new else "TButton", state="normal" if chosen and not self.scanning else "disabled")
+
+        self.eject_button.configure(
+            state="normal" if self.ejectable() and not self.scanning else "disabled")
+
+    # ------------------------------------------------------------ eject
+
+    def set_auto_eject(self):
+        self.auto_eject = self.eject_when_done.get()
+
+    def ejectable(self):
+        """Selected volumes that are on a USB device."""
+        return [self.volumes[i] for i in self.drive_list.selection()
+                if i in self.volumes and self.volumes[i].root in self.usb]
+
+    def eject_selected(self):
+        chosen = self.ejectable()
+        if self.scanning or not chosen:
+            return
+        allowed = {v.root for v in chosen}
+        also = {root for v in chosen for root in self.usb[v.root][1]} - allowed
+        if also:
+            names = ", ".join(sorted(
+                next((v.label for v in self.volumes.values() if v.root == root), "Drive")
+                + f" ({root[:2]})" for root in also))
+            if self.message(f"Windows can only eject the whole USB device, so this also "
+                            f"ejects {names}.", title="Eject",
+                            buttons=("Eject all", "Cancel")) != "Eject all":
+                return
+            allowed |= also
+
+        def job(_db):
+            done, problems = self.eject_volumes(chosen, allowed)
+            return (f"Safe to unplug: {', '.join(done)}" if done else "Nothing ejected"), problems
+        self.run_job(job, f"Ejecting {', '.join(v.label for v in chosen)}...")
+
+    @staticmethod
+    def eject_volumes(volumes, allowed):
+        """Eject the devices holding these volumes, unless that would also take
+        a drive letter outside `allowed`. Runs on the worker thread."""
+        done, problems, ejected = [], [], set()
+        usb = eject.usb_devices()  # fresh: letters may have moved since the click
+        for volume in volumes:
+            device, roots = usb.get(volume.root, (None, []))
+            if device is None:
+                continue
+            if device in ejected:
+                done.append(volume.label)
+                continue
+            now = catalog.read_volume(volume.root)
+            if now is None or now.ident != volume.ident:
+                problems.append(f"{volume.label}: not ejected, it is no longer at "
+                                f"{volume.root[:2]}")
+            elif not set(roots) <= allowed:
+                others = ", ".join(root[:2] for root in roots if root not in allowed)
+                problems.append(f"{volume.label}: not ejected, because {others} is on the same "
+                                "USB device.")
+            elif eject.eject(device):
+                ejected.add(device)
+                done.append(volume.label)
+            else:
+                problems.append(f"{volume.label}: Windows would not eject it, usually because "
+                                "something is still using it. Close windows and files on the "
+                                "drive and try again. Do not unplug it yet.")
+        return done, problems
 
     def show_totals(self):
         if not self.drives:
@@ -332,6 +407,8 @@ class App:
         idle = "disabled" if self.scanning else "normal"
         menu.add_command(label=self.scan_button["text"], command=self.start_scan,
                          state=str(self.scan_button["state"]))
+        menu.add_command(label="Eject", command=self.eject_selected,
+                         state=str(self.eject_button["state"]))
         if drive and drive["errors"]:
             menu.add_command(label="Show unreadable folders",
                              command=lambda: self.show_errors(drive))
@@ -402,7 +479,7 @@ class App:
             return
 
         def job(db):
-            done, problems = [], []
+            done, problems, finished = [], [], []
             for volume in chosen:
                 # The letter may have been reassigned while earlier drives were scanned.
                 now = catalog.read_volume(volume.root)
@@ -417,6 +494,7 @@ class App:
                 try:
                     errors = catalog.scan(db, now, progress, self.cancel.is_set)
                     done.append(now.label)
+                    finished.append(now)
                     if errors:
                         drive_id = db.execute("SELECT id FROM drives WHERE ident=?",
                                               (now.ident,)).fetchone()[0]
@@ -429,7 +507,14 @@ class App:
                 except (catalog.DriveLost, OSError, sqlite3.Error) as error:
                     problems.append(f"{now.label}: not indexed. {error}")
                 self.events.put(self.reload_drives)
-            return (f"Indexed {', '.join(done)}" if done else "Nothing indexed"), problems
+            summary = f"Indexed {', '.join(done)}" if done else "Nothing indexed"
+            if self.auto_eject and finished and not self.cancel.is_set():
+                self.events.put(lambda: self.status.set("Ejecting..."))
+                ejected, trouble = self.eject_volumes(finished, {v.root for v in finished})
+                problems += trouble
+                if ejected:
+                    summary += f". Safe to unplug: {', '.join(ejected)}"
+            return summary, problems
         self.run_job(job, "Starting...", can_stop=True)
 
     def run_job(self, job, message, can_stop=False):
