@@ -4,6 +4,8 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.7.0  The look shared with the other apps: new colors and fonts, an app
+         icon, and the name, version and state in the top bar.
   0.6.1  When Windows refuses to eject, shows what blocked it and offers to
          release the drive instead (asks for administrator rights).
   0.6.0  Eject USB drives, by hand or automatically after indexing.
@@ -31,7 +33,7 @@ import catalog
 import eject
 import theme
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -86,18 +88,23 @@ class App:
 
     def build(self):
         root = self.root
-        root.title(f"Drive Index {VERSION}")
+        root.title(f"Drive Index v{VERSION}")
         scale = root.winfo_fpixels("1i") / 96
         self.px = lambda n: int(n * scale)
         root.geometry(f"{self.px(1240)}x{self.px(740)}")
         root.minsize(self.px(980), self.px(480))
         theme.apply(root, self.px)
         self.icons = theme.icons(root, self.px)
-        pad = self.px(10)
+        pad, edge = self.px(8), self.px(16)
 
-        top = ttk.Frame(root, padding=pad)
+        top = ttk.Frame(root, padding=(edge, pad))
         top.pack(fill="x")
-        ttk.Label(top, text="DRIVE INDEX", style="Title.TLabel").pack(side="left", padx=(0, pad))
+        theme.wordmark(top, self.px, "Drive Index").pack(side="left")
+        ttk.Label(top, text=f"v{VERSION}", style="Version.TLabel").pack(
+            side="left", padx=(self.px(10), pad))
+        self.token = ttk.Label(top, text="READY", style="Token.TLabel", width=8, anchor="e")
+        self.token.pack(side="right", padx=(edge, 0))
+        tk.Frame(root, bg=theme.SEP, height=1).pack(fill="x")
         self.query = tk.StringVar()
         self.entry = ttk.Entry(top, textvariable=self.query, font=theme.FONT_SEARCH,
                                placeholder="Search file and folder names")
@@ -115,17 +122,16 @@ class App:
         root.bind("<Control-f>", lambda e: (self.entry.focus(), self.entry.select_range(0, "end")))
 
         self.status = tk.StringVar()
-        bottom = ttk.Frame(root, padding=(pad, self.px(8)))
+        bottom = ttk.Frame(root, padding=(edge, pad))
         bottom.pack(side="bottom", fill="x")
-        self.catalog_button = ttk.Button(bottom, text="Catalog...", command=self.catalog_menu)
+        tk.Frame(root, bg=theme.SEP, height=1).pack(side="bottom", fill="x")
+        self.catalog_button = ttk.Button(bottom, text="Catalog…", command=self.catalog_menu)
         self.catalog_button.pack(side="right", padx=(pad, 0))
-        ttk.Label(bottom, text=f"v{VERSION}", style="Version.TLabel").pack(
-            side="right", padx=(pad, 0))
         ttk.Label(bottom, textvariable=self.status, style="Status.TLabel").pack(
             side="left", fill="x", expand=True)
 
         panes = ttk.PanedWindow(root, orient="horizontal")
-        panes.pack(fill="both", expand=True, padx=pad)
+        panes.pack(fill="both", expand=True, padx=edge, pady=self.px(12))
 
         left = ttk.Frame(panes)
         panes.add(left)
@@ -175,11 +181,11 @@ class App:
                             style=style)
         bar = ttk.Scrollbar(parent, command=tree.yview)
         tree.configure(yscrollcommand=bar.set)
-        tree.heading("#0", text=title, anchor="w")
+        tree.heading("#0", text=title.upper(), anchor="w")
         tree.column("#0", width=self.px(width), minwidth=self.px(100))
         for key, text, column_width in columns:
             anchor = {"size": "e", "date": "center"}.get(key, "w")
-            tree.heading(key, text=text, anchor=anchor)
+            tree.heading(key, text=text.upper(), anchor=anchor)
             tree.column(key, width=self.px(column_width), anchor=anchor, stretch=False)
         tree.bind("<Configure>", lambda e: self.fit_columns(tree, e.width))
         bar.pack(side="right", fill="y")
@@ -275,7 +281,7 @@ class App:
     def update_scan_button(self):
         chosen = [i for i in self.drive_list.selection() if i in self.volumes]
         if self.scanning:
-            text = "Working..."
+            text = "Working…"
         elif not chosen:
             text = "Select a connected drive"
         else:
@@ -317,7 +323,7 @@ class App:
         def job(_db):
             done, problems = self.eject_volumes(chosen, allowed)
             return (f"Safe to unplug: {', '.join(done)}" if done else "Nothing ejected"), problems
-        self.run_job(job, f"Ejecting {', '.join(v.label for v in chosen)}...")
+        self.run_job(job, f"Ejecting {', '.join(v.label for v in chosen)}…")
 
     def eject_volumes(self, volumes, allowed):
         """Eject the devices holding these volumes, unless that would also take
@@ -385,7 +391,7 @@ class App:
                 }.get(code, f"it could not be taken offline (code {code}).")
                 problems.append(f"{volume.label}: not released, {reason} Do not unplug it yet.")
             return (f"Safe to unplug: {', '.join(done)}" if done else "Nothing released"), problems
-        self.run_job(job, "Releasing...")
+        self.run_job(job, "Releasing…")
 
     def show_totals(self):
         if not self.drives:
@@ -393,7 +399,7 @@ class App:
             return
         files = sum(d["files"] for d in self.drives.values())
         count = len(self.drives)
-        self.status.set(f"{count} drive{'s' * (count != 1)} indexed, {number(files)} files")
+        self.status.set(f"{count} drive{'s' * (count != 1)} indexed · {number(files)} files")
 
     def selected_drive(self):
         for ident in self.drive_list.selection():
@@ -461,9 +467,9 @@ class App:
     def catalog_menu(self):
         menu = tk.Menu(self.root, tearoff=False)
         idle = "disabled" if self.scanning else "normal"
-        menu.add_command(label="Export catalog...", command=self.export_catalog,
+        menu.add_command(label="Export catalog…", command=self.export_catalog,
                          state=idle if self.drives else "disabled")
-        menu.add_command(label="Import catalog...", command=self.import_catalog, state=idle)
+        menu.add_command(label="Import catalog…", command=self.import_catalog, state=idle)
         menu.add_separator()
         menu.add_command(label="Open catalog folder", command=lambda: os.startfile(
             os.path.dirname(DB_PATH)))
@@ -480,7 +486,7 @@ class App:
                                                self.cancel.is_set)
                 return (f"Exported {count} drive{'s' * (count != 1)} to {os.path.normpath(path)} "
                         f"({human(os.path.getsize(path))})"), []
-            self.run_job(job, "Exporting...", can_stop=True)
+            self.run_job(job, "Exporting…", can_stop=True)
 
     def import_catalog(self):
         path = filedialog.askopenfilename(title="Import catalog", filetypes=FILE_TYPES)
@@ -490,10 +496,10 @@ class App:
                     db, path, self.reporter("Importing"), self.cancel.is_set)
                 return (f"Import finished: {len(added)} added, {len(updated)} updated, "
                         f"{len(skipped)} already up to date"), []
-            self.run_job(job, "Importing...", can_stop=True)
+            self.run_job(job, "Importing…", can_stop=True)
 
     def reporter(self, verb):
-        return lambda label: self.events.put(lambda: self.status.set(f"{verb} {label}..."))
+        return lambda label: self.events.put(lambda: self.status.set(f"{verb} {label}…"))
 
     def show_errors(self, drive):
         self.message(f"These folders on {drive['label']} could not be read:",
@@ -509,7 +515,7 @@ class App:
                         "touched, but you need to plug it in again to index it.",
                         title="Remove from catalog", buttons=("Remove", "Cancel")) == "Remove":
             self.run_job(lambda db: catalog.forget(db, drive["id"]),
-                         f"Removing {drive['label']}...")
+                         f"Removing {drive['label']}…")
 
     def start_scan(self):
         if self.scanning:
@@ -550,17 +556,18 @@ class App:
                 self.events.put(self.reload_drives)
             summary = f"Indexed {', '.join(done)}" if done else "Nothing indexed"
             if self.auto_eject and finished and not self.cancel.is_set():
-                self.events.put(lambda: self.status.set("Ejecting..."))
+                self.events.put(lambda: self.status.set("Ejecting…"))
                 ejected, trouble = self.eject_volumes(finished, {v.root for v in finished})
                 problems += trouble
                 if ejected:
                     summary += f". Safe to unplug: {', '.join(ejected)}"
             return summary, problems
-        self.run_job(job, "Starting...", can_stop=True)
+        self.run_job(job, "Starting…", can_stop=True)
 
     def run_job(self, job, message, can_stop=False):
         """One catalog-changing job at a time, on its own thread and connection."""
         self.scanning = True
+        self.token.configure(text="WORKING", style="Busy.Token.TLabel")
         self.cancel.clear()
         self.update_scan_button()
         if can_stop:
@@ -587,6 +594,7 @@ class App:
 
     def job_done(self, summary, problems):
         self.scanning = False
+        self.token.configure(text="READY", style="Token.TLabel")
         self.stop_button.pack_forget()
         self.browse.delete(*self.browse.get_children())
         self.reload_drives()
@@ -618,7 +626,7 @@ class App:
             self.add_child(item, row)
         if len(rows) > 5000:
             self.browse.insert(item, "end", f"{item}-more",
-                               text="... more files here than can be listed; use search")
+                               text="… more files here than can be listed; use search")
 
     def add_child(self, parent, row):
         entry_id, name, is_dir, size, mtime, frames = row

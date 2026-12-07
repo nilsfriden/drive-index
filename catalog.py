@@ -281,7 +281,7 @@ def scan(db, volume, progress=lambda files, folders, path: None,
 
         if not still_there():
             raise DriveLost(f"{volume.label} was disconnected")
-        progress(file_count, len(folders) - 1, "Saving to catalog...")
+        progress(file_count, len(folders) - 1, "Saving to catalog…")
         for folder in reversed(folders[1:]):
             folders[position[folder[1]]][4] += folder[4]
         rows.extend((i, parent, name, 1, size, mtime, 0)

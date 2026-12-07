@@ -11,7 +11,10 @@ if (Test-Path $exe) { throw "$name.exe already exists. Raise VERSION in Drive In
 $ErrorActionPreference = 'Continue'
 python test_catalog.py
 if ($LASTEXITCODE) { throw 'Tests failed, nothing built.' }
-python -m PyInstaller --onefile --windowed --noconfirm --log-level WARN --name $name --specpath build 'Drive Index.pyw'
+# Full paths: PyInstaller reads --icon and --add-data relative to the spec folder.
+python -m PyInstaller --onefile --windowed --noconfirm --log-level WARN --name $name --specpath build `
+    --icon "$PSScriptRoot\icon.ico" --add-data "$PSScriptRoot\icon.ico;." `
+    --add-data "$PSScriptRoot\fonts;fonts" 'Drive Index.pyw'
 if ($LASTEXITCODE -or -not (Test-Path $exe)) { throw 'Build failed.' }
 $ErrorActionPreference = 'Stop'
 
