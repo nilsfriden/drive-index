@@ -4,6 +4,8 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.6.1  When Windows refuses to eject, shows what blocked it and offers to
+         release the drive instead (asks for administrator rights).
   0.6.0  Eject USB drives, by hand or automatically after indexing.
   0.5.1  Messages in the app's own dark style, listing unreadable folders
          directly. Empty folders on Mac drives no longer count as unreadable.
@@ -29,7 +31,7 @@ import catalog
 import eject
 import theme
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -128,6 +130,7 @@ class App:
         left = ttk.Frame(panes)
         panes.add(left)
         self.eject_when_done = tk.BooleanVar()
+        self.refused = []        # [(volume, roots on its device, blocker)]
         self.auto_eject = False  # same value, readable from the worker thread
         ttk.Checkbutton(left, text="Eject when done", variable=self.eject_when_done,
                         command=self.set_auto_eject).pack(side="bottom", anchor="w",
@@ -316,11 +319,10 @@ class App:
             return (f"Safe to unplug: {', '.join(done)}" if done else "Nothing ejected"), problems
         self.run_job(job, f"Ejecting {', '.join(v.label for v in chosen)}...")
 
-    @staticmethod
-    def eject_volumes(volumes, allowed):
+    def eject_volumes(self, volumes, allowed):
         """Eject the devices holding these volumes, unless that would also take
         a drive letter outside `allowed`. Runs on the worker thread."""
-        done, problems, ejected = [], [], set()
+        done, problems, ejected, refused = [], [], set(), set()
         usb = eject.usb_devices()  # fresh: letters may have moved since the click
         for volume in volumes:
             device, roots = usb.get(volume.root, (None, []))
@@ -328,6 +330,8 @@ class App:
                 continue
             if device in ejected:
                 done.append(volume.label)
+                continue
+            if device in refused:
                 continue
             now = catalog.read_volume(volume.root)
             if now is None or now.ident != volume.ident:
@@ -341,10 +345,47 @@ class App:
                 ejected.add(device)
                 done.append(volume.label)
             else:
-                problems.append(f"{volume.label}: Windows would not eject it, usually because "
-                                "something is still using it. Close windows and files on the "
-                                "drive and try again. Do not unplug it yet.")
+                refused.add(device)
+                self.refused.append((volume, roots, eject.blocker(device)))
         return done, problems
+
+    def offer_release(self):
+        """Windows refused an eject: explain why, and offer the admin way."""
+        waiting, self.refused = self.refused, []
+        agreed = []
+        for volume, roots, blocker in waiting:
+            if blocker and blocker != "System":
+                why = f"{blocker} is using it. Close that program and try again, or release it."
+            elif blocker:
+                why = ("It is held by Windows or a driver, not by a program you have open.")
+            else:
+                why = "Something is still using it."
+            if self.message(
+                    f"Windows would not eject {volume.label}. {why}\n\nRelease drive asks for "
+                    "administrator rights, checks that no files are open, then takes the drive "
+                    "offline so it is safe to unplug. To use it again, plug it back in.",
+                    title="Eject", buttons=("Release drive", "Cancel")) == "Release drive":
+                agreed.append((volume, {v.root: v.ident for v in self.volumes.values()
+                                        if v.root in roots}))
+        if not agreed or self.scanning:
+            return
+
+        def job(_db):
+            done, problems = [], []
+            for volume, expected in agreed:
+                code = eject.release_elevated(expected, os.path.abspath(__file__))
+                if code == eject.RELEASED:
+                    done.append(volume.label)
+                    continue
+                reason = {
+                    eject.IN_USE: "a program still has files open on it. Close it and try again.",
+                    eject.CHANGED: "the connected drives changed. Try again.",
+                    eject.DECLINED: "administrator rights were not given.",
+                    eject.NO_ACCESS: "Windows did not give access to it.",
+                }.get(code, f"it could not be taken offline (code {code}).")
+                problems.append(f"{volume.label}: not released, {reason} Do not unplug it yet.")
+            return (f"Safe to unplug: {', '.join(done)}" if done else "Nothing released"), problems
+        self.run_job(job, "Releasing...")
 
     def show_totals(self):
         if not self.drives:
@@ -554,12 +595,15 @@ class App:
             self.queue_search()
         if summary:
             self.status.set(summary)
+        text = details = ""
         if problems:
             # The first line of each problem is the message; the rest is detail.
             parts = [problem.partition("\n") for problem in problems]
             text = "\n\n".join(head for head, _, _ in parts)
             details = "\n".join(rest for _, _, rest in parts if rest)
-            self.root.after_idle(lambda: self.message(text, details))
+        if text or self.refused:
+            self.root.after_idle(lambda: (text and self.message(text, details),
+                                          self.refused and self.offer_release()))
 
     # ------------------------------------------------------------ browsing
 
@@ -735,6 +779,15 @@ class App:
                 pass
 
 
+def release_main(arguments):
+    """Second copy of the app, running as administrator. Opens no window."""
+    def read_ident(root):
+        volume = catalog.read_volume(root)
+        return volume.ident if volume else None
+    pairs = (argument.partition("=") for argument in arguments)
+    return eject.release({f"{letter}:\\": ident for letter, _, ident in pairs}, read_ident)
+
+
 def main():
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -747,6 +800,12 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--release"]:
+        try:
+            code = release_main(sys.argv[2:])
+        except Exception:
+            code = eject.FAILED
+        sys.exit(code)
     try:
         main()[0].mainloop()
     except Exception as error:
