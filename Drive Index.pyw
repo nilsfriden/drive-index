@@ -4,6 +4,9 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.8.0  The second look: Inter for everything in the window, neutral dark
+         colors, round corners on buttons, fields and lists, and labels in
+         sentence case. The three lists sit in darker panels.
   0.7.0  The look shared with the other apps: new colors and fonts, an app
          icon, and the name, version and state in the top bar.
   0.6.1  When Windows refuses to eject, shows what blocked it and offers to
@@ -33,7 +36,7 @@ import catalog
 import eject
 import theme
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -97,16 +100,17 @@ class App:
         self.icons = theme.icons(root, self.px)
         pad, edge = self.px(8), self.px(16)
 
-        top = ttk.Frame(root, padding=(edge, pad))
+        top = ttk.Frame(root, padding=(edge, 0), height=self.px(theme.BAR_H))
         top.pack(fill="x")
+        top.pack_propagate(False)
         theme.wordmark(top, self.px, "Drive Index").pack(side="left")
         ttk.Label(top, text=f"v{VERSION}", style="Version.TLabel").pack(
-            side="left", padx=(self.px(10), pad))
-        self.token = ttk.Label(top, text="READY", style="Token.TLabel", width=8, anchor="e")
+            side="left", padx=(self.px(12), pad))
+        self.token = ttk.Label(top, text="Ready", style="Token.TLabel", width=8, anchor="e")
         self.token.pack(side="right", padx=(edge, 0))
         tk.Frame(root, bg=theme.SEP, height=1).pack(fill="x")
         self.query = tk.StringVar()
-        self.entry = ttk.Entry(top, textvariable=self.query, font=theme.FONT_SEARCH,
+        self.entry = ttk.Entry(top, textvariable=self.query, font=theme.FONT,
                                placeholder="Search file and folder names")
         self.entry.pack(side="left", fill="x", expand=True, padx=pad)
         self.kind = tk.StringVar(value="Files and folders")
@@ -177,15 +181,17 @@ class App:
         self.entry.focus()
 
     def make_tree(self, parent, title, width, columns, selectmode="browse", style="Treeview"):
-        tree = ttk.Treeview(parent, columns=[c[0] for c in columns], selectmode=selectmode,
+        box = theme.well(parent)
+        box.pack(fill="both", expand=True)
+        tree = ttk.Treeview(box, columns=[c[0] for c in columns], selectmode=selectmode,
                             style=style)
-        bar = ttk.Scrollbar(parent, command=tree.yview)
+        bar = ttk.Scrollbar(box, command=tree.yview)
         tree.configure(yscrollcommand=bar.set)
-        tree.heading("#0", text=title.upper(), anchor="w")
+        tree.heading("#0", text=title, anchor="w")
         tree.column("#0", width=self.px(width), minwidth=self.px(100))
         for key, text, column_width in columns:
             anchor = {"size": "e", "date": "center"}.get(key, "w")
-            tree.heading(key, text=text.upper(), anchor=anchor)
+            tree.heading(key, text=text, anchor=anchor)
             tree.column(key, width=self.px(column_width), anchor=anchor, stretch=False)
         tree.bind("<Configure>", lambda e: self.fit_columns(tree, e.width))
         bar.pack(side="right", fill="y")
@@ -567,7 +573,7 @@ class App:
     def run_job(self, job, message, can_stop=False):
         """One catalog-changing job at a time, on its own thread and connection."""
         self.scanning = True
-        self.token.configure(text="WORKING", style="Busy.Token.TLabel")
+        self.token.configure(text="Working", style="Busy.Token.TLabel")
         self.cancel.clear()
         self.update_scan_button()
         if can_stop:
@@ -594,7 +600,7 @@ class App:
 
     def job_done(self, summary, problems):
         self.scanning = False
-        self.token.configure(text="READY", style="Token.TLabel")
+        self.token.configure(text="Ready", style="Token.TLabel")
         self.stop_button.pack_forget()
         self.browse.delete(*self.browse.get_children())
         self.reload_drives()

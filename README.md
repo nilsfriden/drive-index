@@ -49,5 +49,5 @@ that version is already in `dist`.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The bundled fonts, Jost and JetBrains Mono, are
+MIT, see [LICENSE](LICENSE). The bundled font, Inter, is
 under the SIL Open Font License (texts in `fonts`).
