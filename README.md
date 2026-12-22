@@ -29,6 +29,8 @@ SmartScreen may warn the first time ("More info" > "Run anyway").
   frame count. Photos stay separate.
 - Index a drive again after you change what's on it. If that is stopped or
   fails, the previous index is kept.
+- Drives show up by themselves when you plug them in. If one doesn't, click
+  **Refresh** or press F5.
 - **Eject** safely removes USB drives. **Eject when done** does it after
   indexing. If Windows refuses, Drive Index shows what is using the drive and
   can take it offline instead, which needs administrator rights.

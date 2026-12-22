@@ -119,17 +119,28 @@ def read_volume(root):
                   total.value, free.value)
 
 
-def list_volumes():
+def drive_roots():
+    """[(root, removable)] for every fixed or removable letter, readable or not."""
     k32 = ctypes.windll.kernel32
     k32.SetErrorMode(1)  # no "please insert a disk" pop-ups
     mask, found = drive_mask(), []
     for i, letter in enumerate(string.ascii_uppercase):
-        root = f"{letter}:\\"
-        if mask >> i & 1 and k32.GetDriveTypeW(ctypes.c_wchar_p(root)) in (2, 3):
-            volume = read_volume(root)
-            if volume:
-                found.append(volume)
+        if mask >> i & 1:
+            root = f"{letter}:\\"
+            kind = k32.GetDriveTypeW(ctypes.c_wchar_p(root))
+            if kind in (2, 3):
+                found.append((root, kind == 2))
     return found
+
+
+def list_volumes():
+    volumes = (read_volume(root) for root, _ in drive_roots())
+    return [volume for volume in volumes if volume]
+
+
+def ident_at(root):
+    volume = read_volume(root)
+    return volume.ident if volume else None
 
 
 # ---------------------------------------------------------------- sequences

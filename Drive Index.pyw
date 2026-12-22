@@ -4,6 +4,8 @@ The catalog is stored in %LOCALAPPDATA%\DriveIndex\catalog.db, shared by all
 versions. To release: raise VERSION, add to Changes, run build.ps1.
 
 Changes
+  0.8.1  Finds drives that need a moment before they can be read, and disks put
+         in a card reader or dock that keeps its letter. Refresh button (F5).
   0.8.0  The second look: Inter for everything in the window, neutral dark
          colors, round corners on buttons, fields and lists, and labels in
          sentence case. The three lists sit in darker panels.
@@ -36,7 +38,7 @@ import catalog
 import eject
 import theme
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 DB_PATH = os.environ.get("DRIVE_INDEX_DB") or os.path.join(
     os.environ["LOCALAPPDATA"], "DriveIndex", "catalog.db")
 LIMIT = 1000
@@ -78,6 +80,10 @@ class App:
         self.usb = {}            # root -> (device, [roots on the same device])
         self.drives = {}         # ident -> dict, in the catalog
         self.mask = None
+        self.check = 0           # number of the latest look for drives
+        self.checking = False
+        self.watched = {}        # root -> (ident or None, removable), see watch_drives
+        self.watch_until = 0.0
         self.scanning = False
         self.cancel = threading.Event()
         self.build()
@@ -142,9 +148,13 @@ class App:
         self.eject_when_done = tk.BooleanVar()
         self.refused = []        # [(volume, roots on its device, blocker)]
         self.auto_eject = False  # same value, readable from the worker thread
-        ttk.Checkbutton(left, text="Eject when done", variable=self.eject_when_done,
-                        command=self.set_auto_eject).pack(side="bottom", anchor="w",
-                                                          pady=(self.px(8), 0))
+        options = ttk.Frame(left)
+        options.pack(side="bottom", fill="x", pady=(self.px(8), 0))
+        ttk.Checkbutton(options, text="Eject when done", variable=self.eject_when_done,
+                        command=self.set_auto_eject).pack(side="left")
+        ttk.Button(options, text="Refresh", style="Quiet.TButton",
+                   command=self.refresh).pack(side="right")
+        root.bind("<F5>", lambda e: self.refresh())
         buttons = ttk.Frame(left)
         buttons.pack(side="bottom", fill="x", pady=(self.px(8), 0))
         self.scan_button = ttk.Button(buttons, style="Accent.TButton", command=self.start_scan)
@@ -244,21 +254,68 @@ class App:
         self.root.after(40, self.pump)
 
     def watch_drives(self):
-        # The mask check does not wake drives; details are read only on a change.
+        """Look for drives when a letter comes or goes, which the mask shows without
+        waking any drive. Two cases do not change the mask, so those letters are
+        read again: card readers and docks that keep their letter when empty, and,
+        for a minute, a new drive that is not readable yet."""
         mask = catalog.drive_mask()
         if mask != self.mask:
             self.mask = mask
-
-            def work():
-                volumes = {v.ident: v for v in catalog.list_volumes()}
-                usb = eject.usb_devices()
-                self.events.put(lambda: self.set_volumes(volumes, usb))
-            threading.Thread(target=work, daemon=True).start()
+            self.watch_until = time.monotonic() + 60
+            self.find_drives()
+        elif not self.checking:
+            fresh = time.monotonic() < self.watch_until
+            again = {root: ident for root, (ident, removable) in self.watched.items()
+                     if removable or fresh}
+            if again:
+                self.find_drives(again)
         self.root.after(2000, self.watch_drives)
 
-    def set_volumes(self, volumes, usb):
-        self.volumes, self.usb = volumes, usb
-        self.reload_drives()
+    def find_drives(self, known=None, then=None):
+        """Read all drives on a thread. With known ({root: ident}), only if one of
+        those has changed. then() runs once the list is up to date."""
+        self.check += 1
+        mine, self.checking = self.check, True
+
+        def work():
+            result = None
+            try:
+                if known is None or any(catalog.ident_at(r) != i for r, i in known.items()):
+                    volumes = catalog.list_volumes()
+                    at = {v.root: v.ident for v in volumes}
+                    watched = {root: (at.get(root), removable)
+                               for root, removable in catalog.drive_roots()
+                               if removable or root not in at}
+                    result = {v.ident: v for v in volumes}, eject.usb_devices(), watched
+            finally:
+                self.events.put(lambda: self.drives_found(mine, result, then))
+        threading.Thread(target=work, daemon=True).start()
+
+    def drives_found(self, mine, result, then):
+        if mine != self.check:
+            return  # a newer look has started
+        self.checking = False
+        if result:
+            self.volumes, self.usb, self.watched = result
+            self.reload_drives()
+        if then:
+            then()
+
+    def refresh(self):
+        def report():
+            if self.scanning:
+                return
+            system = os.environ.get("SystemDrive", "C:") + "\\"
+            count = sum(v.root != system for v in self.volumes.values())
+            text = f"{count} drive{'s' * (count != 1)} connected"
+            unread = [root[:2] for root, (ident, _) in self.watched.items() if ident is None]
+            if unread:
+                text += f". Nothing readable at {', '.join(unread)}"
+            self.status.set(text)
+        self.watch_until = time.monotonic() + 60
+        if not self.scanning:
+            self.status.set("Looking for drives…")
+        self.find_drives(then=report)
 
     # ------------------------------------------------------------ drives
 
